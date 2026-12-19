@@ -1,0 +1,43 @@
+let token=sessionStorage.getItem('estadistica_admin_session')||'',admin=null,accounts=[],systems=[],audits=[],selectedLogo='';
+const panels={resumen:'Resumen y cuentas',instituciones:'Registrar / editar IE',sistemas:'Sistemas educativos',accesos:'Historial de accesos',seguridad:'Seguridad y conexión'};
+function notice(text,error=false){showMessage('notice',text,error);window.scrollTo({top:0,behavior:'smooth'})}
+function panel(name){document.querySelectorAll('.admin-panel').forEach(x=>x.hidden=x.id!==name);document.querySelectorAll('.nav-button').forEach(x=>x.classList.toggle('active',x.dataset.panel===name));$('pageTitle').textContent=panels[name];showMessage('notice','')}
+function openAdmin(){$('loginView').hidden=true;$('adminView').hidden=false;$('apiDisplayed').textContent=apiUrl();panel('resumen');loadAll()}
+function showLogin(msg){token='';admin=null;sessionStorage.removeItem('estadistica_admin_session');$('adminView').hidden=true;$('loginView').hidden=false;showMessage('loginMessage',msg,!!msg)}
+$('loginForm').onsubmit=async e=>{e.preventDefault();const b=$('loginBtn');busy(b,true,'Verificando…');try{if(!window.ESTADISTICAS_CONFIG?.apiUrl)setApi($('apiInput').value);const r=await loginCredentials($('username').value,$('password').value);$('password').value='';if(r.user.rol!=='ADMIN'){try{await api('logout',{},r.token)}catch(x){}throw Error('El panel requiere una cuenta de administrador.')}token=r.token;admin=r.user;sessionStorage.setItem('estadistica_admin_session',token);openAdmin()}catch(e){showMessage('loginMessage',e.message,true)}finally{busy(b,false)}};
+async function restore(){if(!token)return;try{const r=await api('session',{},token);if(r.user.rol!=='ADMIN')throw Error('Sesión administrativa no autorizada.');admin=r.user;openAdmin()}catch(e){showLogin(e.message)}}
+$('logoutBtn').onclick=async()=>{try{await api('logout',{},token)}catch(e){}showLogin('')};
+document.querySelectorAll('.nav-button').forEach(b=>b.onclick=()=>panel(b.dataset.panel));
+async function loadAll(){try{const r=await api('admin_list',{},token);accounts=r.users;systems=r.systems;audits=r.audit;renderAll()}catch(e){notice(e.message,true)}}
+function renderAll(){
+ $('statUsers').textContent=accounts.length;$('statActive').textContent=accounts.filter(u=>u.valid).length;$('statSystems').textContent=systems.filter(s=>s.uploaded).length+' / 3';
+ $('userTable').innerHTML=accounts.length?`<table><thead><tr><th>Institución</th><th>Usuario</th><th>Niveles</th><th>Vigencia</th><th>Identidad protegida</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${accounts.map((u,i)=>`<tr><td><b>${esc(u.nombre)}</b></td><td>${esc(u.usuario)}</td><td>${u.levels.map(l=>`<span class="badge">${esc(LEVEL_NAME[l])}</span>`).join(' ')}</td><td>${formatDate(u.from)} – ${formatDate(u.to)}</td><td>${u.lockName?'Nombre':''}${u.lockName&&u.lockLogo?' / ':''}${u.lockLogo?'Logo':''}</td><td><span class="badge ${u.valid?'ok':'bad'}">${u.valid?'Vigente':u.active?'Vencida':'Bloqueada'}</span></td><td><button class="btn small secondary" data-edit="${i}">Editar</button> <button class="btn small danger" data-delete="${i}">Quitar</button></td></tr>`).join('')}</tbody></table>`:'<p class="muted">Aún no hay instituciones. Pulse Registrar IE.</p>';
+ $('userTable').querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>editUser(Number(b.dataset.edit)));
+ $('userTable').querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>deleteUser(Number(b.dataset.delete)));
+ $('systemList').innerHTML=systems.map(s=>`<div class="system-card"><div><h3>${LEVEL_NAME[s.level]}</h3><span class="badge ${s.uploaded?'ok':'bad'}">${s.uploaded?'Disponible':'Pendiente de cargar'}</span> ${s.modified?'<span class="hint">'+formatDate(s.modified)+'</span>':''}</div><div><input type="file" id="file_${s.level}" accept=".html,text/html"><button class="btn small" data-upload="${s.level}">${s.uploaded?'Actualizar HTML':'Cargar HTML'}</button></div></div>`).join('');
+ $('systemList').querySelectorAll('[data-upload]').forEach(b=>b.onclick=()=>uploadSystem(b.dataset.upload,b));
+ $('auditTable').innerHTML=audits.length?`<table><thead><tr><th>Fecha y hora</th><th>Usuario</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>${audits.map(l=>`<tr><td>${formatDate(l.time)}</td><td>${esc(l.user)}</td><td>${esc(l.result)}</td><td>${esc(l.detail)}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">Sin eventos registrados.</p>';
+}
+function showLogo(){const box=$('logoPreview');box.innerHTML=selectedLogo?'<img src="'+esc(selectedLogo)+'" alt="Vista previa de insignia">':'IE'}
+function resetUser(){
+ $('userForm').reset();$('userId').value='';$('formTitle').textContent='Registrar institución educativa';$('userPass').type='password';$('showPass').textContent='Mostrar';selectedLogo='';showLogo();const now=new Date();$('startDate').value=now.toISOString().slice(0,10);now.setFullYear(now.getFullYear()+1);$('endDate').value=now.toISOString().slice(0,10);
+ $('levels').innerHTML=LEVELS.map(([k,n])=>`<label class="check"><input type="checkbox" value="${k}">${n}</label>`).join('');
+ $('lockName').checked=true;$('lockLogo').checked=true;$('userActive').checked=true;
+}
+function editUser(i){const u=accounts[i];resetUser();$('formTitle').textContent='Editar institución educativa';$('userId').value=u.id;$('userName').value=u.nombre;$('userLogin').value=u.usuario;$('startDate').value=u.from;$('endDate').value=u.to;$('lockName').checked=u.lockName;$('lockLogo').checked=u.lockLogo;$('userActive').checked=u.active;selectedLogo=u.logo;showLogo();$('levels').querySelectorAll('input').forEach(x=>x.checked=u.levels.includes(x.value));panel('instituciones')}
+$('newBtn').onclick=$('clearForm').onclick=()=>{resetUser();panel('instituciones')};
+$('logoInput').onchange=async e=>{try{if(e.target.files[0]){selectedLogo=await logoData(e.target.files[0]);showLogo()}}catch(e){notice(e.message,true)}finally{$('logoInput').value=''}};
+$('clearLogo').onclick=()=>{selectedLogo='';showLogo()};
+$('showPass').onclick=()=>{const p=$('userPass');p.type=p.type==='password'?'text':'password';$('showPass').textContent=p.type==='text'?'Ocultar':'Mostrar'};
+$('generatePass').onclick=()=>{$('userPass').value=newPassword();$('userPass').type='text';$('showPass').textContent='Ocultar'};
+$('userForm').onsubmit=async e=>{e.preventDefault();const b=$('saveUser');busy(b,true,'Guardando…');try{
+ const user={id:$('userId').value,nombre:$('userName').value,usuario:$('userLogin').value,from:$('startDate').value,to:$('endDate').value,levels:[...$('levels').querySelectorAll('input:checked')].map(x=>x.value),lockName:$('lockName').checked,lockLogo:$('lockLogo').checked,active:$('userActive').checked,logo:selectedLogo};
+ const password=$('userPass').value;if(!user.id||password){if(password.length<12)throw Error('Establezca una contraseña de al menos 12 caracteres.');user.salt=newSalt();user.proof=await derive(password,user.salt)}
+ await api('admin_save',{user},token);$('userPass').value='';resetUser();panel('resumen');notice('Cuenta, licencia y permisos guardados.');await loadAll();
+ }catch(e){notice(e.message,true)}finally{busy(b,false)}};
+async function deleteUser(i){const u=accounts[i];if(!confirm('¿Eliminar definitivamente la cuenta '+u.usuario+'? Su acceso será revocado.'))return;try{await api('admin_delete',{id:u.id},token);notice('Cuenta eliminada.');await loadAll()}catch(e){notice(e.message,true)}}
+async function uploadSystem(level,b){const f=$('file_'+level).files[0];if(!f){notice('Seleccione el HTML privado de '+LEVEL_NAME[level]+'.',true);return}if(systems.find(s=>s.level===level)?.uploaded&&!confirm('¿Actualizar el sistema de '+LEVEL_NAME[level]+'?'))return;busy(b,true,'Subiendo…');try{await api('admin_upload',{level,html:await f.text()},token);notice('Sistema '+LEVEL_NAME[level]+' habilitado.');await loadAll()}catch(e){notice(e.message,true)}finally{if(b.isConnected)busy(b,false)}}
+$('adminPassForm').onsubmit=async e=>{e.preventDefault();try{const ch=await api('challenge',{usuario:admin.usuario}),currentProof=await derive($('currentPass').value,ch.salt,ch.iterations),salt=newSalt(),proof=await derive($('newPass').value,salt);await api('admin_password',{currentProof,salt,proof},token);e.target.reset();showLogin('Contraseña cambiada. Ingrese nuevamente.')}catch(e){notice(e.message,true)}};
+$('testApi').onclick=async()=>{try{const r=await api('health');notice(r.installed?'Conexión correcta. Servidor instalado.':'Servidor accesible, instalación pendiente.')}catch(e){notice(e.message,true)}};
+$('refreshBtn').onclick=$('refreshLogs').onclick=loadAll;
+apiSettings();resetUser();restore();
