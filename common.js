@@ -8,7 +8,12 @@ function setApi(v){v=v.trim();if(!/^https:\/\/script\.google\.com\/(?:a\/macros\
 function apiSettings(){const f=$('apiInput'),configured=!!window.ESTADISTICAS_CONFIG?.apiUrl;if(f){f.value=apiUrl();f.readOnly=configured}const p=$('apiSettings');if(p)p.open=!apiUrl()}
 async function api(action,data={},token=''){
  const url=apiUrl();if(!url)throw Error('Configure la URL /exec del servidor independiente.');
- const response=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,token,...data}),redirect:'follow',cache:'no-store'});
+ const options={method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,token,...data}),redirect:'follow',cache:'no-store'};
+ // Los intentos de acceso no dejan el botón bloqueado si la red no responde.
+ let timer,controller;
+ if(action==='challenge'||action==='login'){controller=new AbortController();options.signal=controller.signal;timer=setTimeout(()=>controller.abort(),20000)}
+ let response;
+ try{response=await fetch(url,options)}catch(e){if(e.name==='AbortError')throw Error('El servidor está tardando demasiado. Intente nuevamente.');throw e}finally{clearTimeout(timer)}
  let result;try{result=await response.json()}catch(e){throw Error('El servidor no devolvió JSON. Revise la publicación de Apps Script.')}
  if(!result.ok)throw Error(result.error||'La operación no pudo completarse.');return result
 }
@@ -22,7 +27,41 @@ async function derive(password,salt,iterations=210000){
  const bytes=Uint8Array.from(salt.match(/../g),x=>parseInt(x,16));
  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes,iterations,hash:'SHA-256'},key,256));
 }
-async function loginCredentials(usuario,password){const ch=await api('challenge',{usuario:usuario.trim().toLowerCase()});const proof=await derive(password,ch.salt,ch.iterations);return api('login',{challenge:ch.challenge,proof})}
+// Adelanta la petición de verificación mientras el usuario escribe la contraseña.
+let pendingChallenge=null,challengeTimer=null;
+const normalizedUser=value=>String(value||'').trim().toLowerCase();
+function prepareChallenge(value){
+ const username=normalizedUser(value);
+ if(!/^[a-z0-9_.-]{3,64}$/.test(username)||!apiUrl())return null;
+ if(pendingChallenge?.username===username&&Date.now()-pendingChallenge.started<120000)return pendingChallenge;
+ const record={username,started:Date.now(),promise:null};
+ record.promise=api('challenge',{usuario:username}).catch(error=>{if(pendingChallenge===record)pendingChallenge=null;throw error});
+ record.promise.catch(()=>{});pendingChallenge=record;return record;
+}
+function warmLogin(){
+ const username=$('username'),password=$('password');if(!username||!password)return;
+ const warm=()=>{if(!$('loginBtn')?.disabled&&!$('loginView')?.hidden)prepareChallenge(username.value)};
+ const schedule=()=>{clearTimeout(challengeTimer);challengeTimer=setTimeout(warm,260)};
+ username.addEventListener('input',schedule);username.addEventListener('change',schedule);
+ password.addEventListener('focus',warm);password.addEventListener('input',warm);
+ // Algunos gestores de contraseñas completan los campos después de cargar la página.
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)warm()});
+ try{const last=sessionStorage.getItem('estadisticas_last_user');if(last&&!sessionStorage.getItem('estadistica_session')&&!sessionStorage.getItem('estadistica_admin_session'))prepareChallenge(last)}catch(e){}
+ warm();for(const delay of [350,1000,2200])setTimeout(warm,delay);
+}
+async function loginCredentials(usuario,password){
+ const username=normalizedUser(usuario);clearTimeout(challengeTimer);
+ let prefetched=prepareChallenge(username);pendingChallenge=null;
+ if(!prefetched)throw Error('Usuario o contraseña incorrectos.');
+ let ch=await prefetched.promise,proof=await derive(password,ch.salt,ch.iterations),result;
+ try{result=await api('login',{challenge:ch.challenge,proof})}catch(error){
+  // El ticket puede desaparecer del caché de Google durante una espera prolongada.
+  if(!String(error.message).includes('verificación caducó'))throw error;
+  ch=await api('challenge',{usuario:username});proof=await derive(password,ch.salt,ch.iterations);result=await api('login',{challenge:ch.challenge,proof});
+ }
+ try{sessionStorage.setItem('estadisticas_last_user',username)}catch(e){}return result;
+}
+warmLogin();
 function showMessage(id,text,error=false){const n=$(id);if(!n)return;n.textContent=text||'';n.classList.toggle('error',!!error);n.hidden=!text}
 function busy(b,on,label='Procesando…'){if(on){b.dataset.old=b.textContent;b.textContent=label;b.disabled=true}else{b.textContent=b.dataset.old||b.textContent;b.disabled=false}}
 function formatDate(v){if(!v)return '—';if(/^\d{4}-\d{2}-\d{2}$/.test(v))return v.split('-').reverse().join('/');const d=new Date(v);return isNaN(d)?'—':d.toLocaleString('es-PE',{timeZone:'America/Lima',dateStyle:'short',timeStyle:'short'})}
