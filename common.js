@@ -11,7 +11,8 @@ async function api(action,data={},token=''){
  const options={method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,token,...data}),redirect:'follow',cache:'no-store'};
  // Los intentos de acceso no dejan el botón bloqueado si la red no responde.
  let timer,controller;
- if(action==='challenge'||action==='login'){controller=new AbortController();options.signal=controller.signal;timer=setTimeout(()=>controller.abort(),20000)}
+ const timeout=action==='challenge'||action==='login'?20000:action==='progress_load'||action==='progress_save'?45000:0;
+ if(timeout){controller=new AbortController();options.signal=controller.signal;timer=setTimeout(()=>controller.abort(),timeout)}
  let response;
  try{response=await fetch(url,options)}catch(e){if(e.name==='AbortError')throw Error('El servidor está tardando demasiado. Intente nuevamente.');throw e}finally{clearTimeout(timer)}
  let result;try{result=await response.json()}catch(e){throw Error('El servidor no devolvió JSON. Revise la publicación de Apps Script.')}
